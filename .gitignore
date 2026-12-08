@@ -1,0 +1,37 @@
+/env311
+
+# Never commit git internals (accidental copy)
+.git copy/
+
+# Python bytecode / caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local / IDE
+.cursor/
+*.log
+
+# Generated run outputs (regenerate with scripts above)
+test_results/
+result_experiment/
+plots/
+figures_agg/
+figures_agg_out_adp/
+figures_agg_out_loc/
+chunks_sweep/
+chunks_emergence/
+FinalGenomeRollouts_normal/
+Baldwin_Experiment/
+Sweep_results/
+*.csv
+*.json
+*.txt
+*.png
+*.pdf
+/Thesis_Report_Farao/
