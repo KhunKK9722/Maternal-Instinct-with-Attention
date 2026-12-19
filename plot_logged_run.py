@@ -118,7 +118,7 @@ def plot_run(
                 fig1.suptitle("Mother states (all)")
                 fig1.tight_layout()
                 save_fig(fig1, "mother_states")
-                plt.show(block=False)
+                plt.close(fig1)
         else:
             # Separate: one figure per mother
             for mi in moms:
@@ -142,7 +142,7 @@ def plot_run(
                 fig1.suptitle(f"Mother M{mi} states")
                 fig1.tight_layout()
                 save_fig(fig1, f"mother_states_m{mi}")
-                plt.show(block=False)
+                plt.close(fig1)
 
     # ----- 2. Child states -----
     want_c = child_states if child_states is not None else ALL_CHILD_STATES
@@ -169,7 +169,7 @@ def plot_run(
                 fig2.suptitle("Child states (all)")
                 fig2.tight_layout()
                 save_fig(fig2, "child_states")
-                plt.show(block=False)
+                plt.close(fig2)
         else:
             for ki in kids:
                 child_cols = [f"c{ki}_{s}" for s in want_c if f"c{ki}_{s}" in df.columns]
@@ -188,7 +188,7 @@ def plot_run(
                 fig2.suptitle(f"Child C{ki} states")
                 fig2.tight_layout()
                 save_fig(fig2, f"child_states_c{ki}")
-                plt.show(block=False)
+                plt.close(fig2)
 
     # ----- 3. Motivation values (all selected mothers: together or one line per mother) -----
     mot_names = ["Forage", "Care", "Self", "Protect"]
@@ -210,7 +210,7 @@ def plot_run(
         fig3.suptitle("Motivation values (all)")
         fig3.tight_layout()
         save_fig(fig3, "motivation_values")
-        plt.show(block=False)
+        plt.close(fig3)
     else:
         for mi in (moms if mother_viz == "separate" else [moms[0]] if moms else []):
             mot_cols = [f"m{mi}_mot_{mot}" for mot in mot_names if f"m{mi}_mot_{mot}" in df.columns]
@@ -228,7 +228,7 @@ def plot_run(
                 ax.grid(True, alpha=0.3)
                 fig3.tight_layout()
                 save_fig(fig3, f"motivation_values_m{mi}" if len(moms) > 1 else "motivation_values")
-                plt.show(block=False)
+                plt.close(fig3)
 
     # ----- 4. Selected motivation (1=active) -----
     if mother_viz == "together" and len(moms) > 1:
@@ -246,7 +246,7 @@ def plot_run(
         ax.grid(True, alpha=0.3)
         fig4.tight_layout()
         save_fig(fig4, "selected_motivation")
-        plt.show(block=False)
+        plt.close(fig4)
     else:
         for mi in (moms if mother_viz == "separate" else [moms[0]] if moms else []):
             sel_cols = [f"m{mi}_sel_{mot}" for mot in mot_names if f"m{mi}_sel_{mot}" in df.columns]
@@ -264,7 +264,7 @@ def plot_run(
                 ax.grid(True, alpha=0.3)
                 fig4.tight_layout()
                 save_fig(fig4, f"selected_motivation_m{mi}" if len(moms) > 1 else "selected_motivation")
-                plt.show(block=False)
+                plt.close(fig4)
 
     # ----- 5. Weights u: fixed vs plastic (per selected mother(s)) -----
     def _weight_u_fig(mi, suptitle_suffix=""):
@@ -315,7 +315,7 @@ def plot_run(
         fig5.suptitle(f"Weights u M{mi}{suptitle_suffix}: fixed (dashed) vs plastic (solid)")
         fig5.tight_layout()
         save_fig(fig5, f"weights_u_m{mi}" if suptitle_suffix.strip() else "weights_u")
-        plt.show(block=False)
+        plt.close(fig5)
 
     if mother_viz == "together" and len(moms) > 1:
         for mi in moms:
@@ -384,7 +384,7 @@ def plot_run(
         fig6.suptitle(f"Weights w M{mi}{suptitle_suffix}: fixed (dashed) vs plastic (solid)")
         fig6.tight_layout()
         save_fig(fig6, f"weights_w_m{mi}" if suptitle_suffix.strip() else "weights_w")
-        plt.show(block=False)
+        plt.close(fig6)
 
     if mother_viz == "together" and len(moms) > 1:
         for mi in moms:
@@ -424,9 +424,7 @@ def plot_run(
         ax.grid(True, alpha=0.3)
         fig7.tight_layout()
         save_fig(fig7, "overall_deficit")
-        plt.show(block=False)
-
-    plt.show(block=True)
+        plt.close(fig7)
 
 
 def main():

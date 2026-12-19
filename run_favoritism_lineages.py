@@ -22,6 +22,137 @@ from core.world import World
 from run_evolve_lineage import baseline_zero_motivation_genome, mutate_genome
 
 
+# Tick-log data categories (for --tick-log-categories)
+TICK_LOG_CATEGORIES = {
+    "physiological": ("energy", "fatigue"),
+    "psychological": ("bonding", "fear_threat", "stress", "closeness_child"),
+    "hormones": ("oxytocin", "cortisol"),
+    "motivations": ("mot_forage", "mot_care", "mot_self", "mot_protect"),
+    "selected_motivation": ("sel_forage", "sel_care", "sel_self", "sel_protect"),
+    "weights_u": ("u_fixed", "u_plastic"),
+    "weights_w": ("w_fixed", "w_plastic"),
+    "child_states": ("hunger", "warmth", "injury"),
+}
+
+ALL_TICK_LOG_CATEGORIES = tuple(TICK_LOG_CATEGORIES.keys())
+DEFAULT_TICK_LOG_CATEGORIES = ALL_TICK_LOG_CATEGORIES
+
+
+def _node_id_leftmost(generation: int) -> int:
+    """Node ID for leftmost path (always child 0)."""
+    return (1 << generation) - 1
+
+
+def _node_id_rightmost(generation: int) -> int:
+    """Node ID for rightmost path (always child 1)."""
+    return (1 << (generation + 1)) - 2
+
+
+def _write_tick_log(world: World, path: str, categories: set[str]) -> None:
+    """Write per-tick history from a World to CSV (compatible with plot_logged_run.py)."""
+    # Build rows from history deques
+    rows = []
+    max_len = len(world.tick_history)
+    if max_len == 0:
+        return
+
+    mother_ids = list(world.mother_history.keys())
+    child_ids = list(world.child_history.keys())
+
+    # Determine which categories to include
+    include_physiological = "physiological" in categories
+    include_psychological = "psychological" in categories
+    include_hormones = "hormones" in categories
+    include_motivations = "motivations" in categories
+    include_selected_motivation = "selected_motivation" in categories
+    include_weights_u = "weights_u" in categories
+    include_weights_w = "weights_w" in categories
+    include_child_states = "child_states" in categories
+
+    for i in range(max_len):
+        tick = world.tick_history[i]
+        row = {"tick": tick}
+
+        # Mother states (m0_, m1_, ...)
+        for mi, mid in enumerate(mother_ids):
+            hist = world.mother_history[mid]
+            prefix = f"m{mi}_"
+
+            if include_physiological:
+                for key in ("energy", "fatigue"):
+                    if key in hist and i < len(hist[key]):
+                        row[f"{prefix}{key}"] = hist[key][i]
+
+            if include_psychological:
+                for key in ("bonding", "fear_threat", "stress", "closeness_child"):
+                    if key in hist and i < len(hist[key]):
+                        row[f"{prefix}{key}"] = hist[key][i]
+
+            if include_hormones:
+                if "oxytocin" in hist and i < len(hist["oxytocin"]):
+                    row[f"{prefix}OT"] = hist["oxytocin"][i]
+                if "cortisol" in hist and i < len(hist["cortisol"]):
+                    row[f"{prefix}CORT"] = hist["cortisol"][i]
+
+            if include_motivations:
+                for mot in ("Forage", "Care", "Self", "Protect"):
+                    key = f"mot_{mot.lower()}"
+                    if key in hist and i < len(hist[key]):
+                        row[f"{prefix}mot_{mot}"] = hist[key][i]
+
+            if include_selected_motivation:
+                for mot in ("Forage", "Care", "Self", "Protect"):
+                    key = f"sel_{mot.lower()}"
+                    if key in hist and i < len(hist[key]):
+                        row[f"{prefix}sel_{mot}"] = hist[key][i]
+
+            if include_weights_u:
+                for wtype in ("u_fixed", "u_plastic"):
+                    for cat in ("forage", "care", "self", "protect"):
+                        for subkey in ("child_hunger", "energy_deficit", "low_fear",
+                                       "child_warmth", "closeness_deficit", "bonding",
+                                       "fatigue", "fear", "stress",
+                                       "child_injury", "fear", "closeness_deficit", "bonding"):
+                            hkey = f"{wtype}_{cat}_{subkey}"
+                            if hkey in hist and i < len(hist[hkey]):
+                                row[f"{prefix}{hkey}"] = hist[hkey][i]
+
+            if include_weights_w:
+                for wtype in ("w_fixed", "w_plastic"):
+                    for cat in ("forage", "care", "self", "protect", "child_need"):
+                        for subkey in ("child_hunger", "energy_deficit", "low_fear",
+                                       "child_warmth", "closeness_deficit", "bonding",
+                                       "fatigue", "fear", "stress"):
+                            hkey = f"{wtype}_{cat}_{subkey}"
+                            if hkey in hist and i < len(hist[hkey]):
+                                row[f"{prefix}{hkey}"] = hist[hkey][i]
+
+        # Child states (c0_, c1_, ...)
+        if include_child_states:
+            for ci, cid in enumerate(child_ids):
+                hist = world.child_history[cid]
+                prefix = f"c{ci}_"
+                for key in ("hunger", "warmth", "injury"):
+                    if key in hist and i < len(hist[key]):
+                        row[f"{prefix}{key}"] = hist[key][i]
+
+        rows.append(row)
+
+    # Write CSV
+    if not rows:
+        return
+    fieldnames = sorted(set().union(*(r.keys() for r in rows)))
+    # Ensure tick is first
+    fieldnames.remove("tick")
+    fieldnames = ["tick"] + fieldnames
+
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(r)
+
+
 DEFAULT_GENERATIONS = 100
 DEFAULT_MAX_POPULATION = 64
 DEFAULT_MAX_TICKS = 1000
@@ -139,7 +270,6 @@ def _run_family(
     individual: Individual,
     *,
     condition: str,
-    favoritism: float,
     generation: int,
     seed: int,
     max_ticks: int,
@@ -152,7 +282,8 @@ def _run_family(
     child_hunger_growth: float,
     child_warmth_decay: float,
     threat_injury_per_tick: float,
-) -> tuple[dict, list[bool]]:
+    return_world: bool = False,
+) -> tuple[dict, list[bool], World | None]:
     init_seed(seed)
     rng = np.random.RandomState(seed)
 
@@ -228,7 +359,6 @@ def _run_family(
         food_spawn_n=food_spawn_n,
         use_fixed_weights=True,
         baseline_weights=individual.genome,
-        favoritism=favoritism,
         child_hunger_growth=child_hunger_growth,
         child_warmth_decay=child_warmth_decay,
         threat_injury_per_tick=threat_injury_per_tick,
@@ -289,7 +419,7 @@ def _run_family(
     record = {
         "row_type": "family",
         "condition": condition,
-        "favoritism": favoritism,
+        "favoritism": world.favoritism,
         "generation": generation,
         "node_id": individual.node_id,
         "parent_node_id": (
@@ -329,14 +459,13 @@ def _run_family(
         "frac_protect": motivation_counts["Protect"] / total_motivation_ticks,
     }
     record.update(_flatten_genome(individual.genome))
-    return record, child_survived
+    return record, child_survived, world
 
 
 def _advance_population(
     population: list[Individual],
     *,
     condition: str,
-    favoritism: float,
     generation: int,
     master_seed: int,
     max_ticks: int,
@@ -350,18 +479,42 @@ def _advance_population(
     child_warmth_decay: float,
     threat_injury_per_tick: float,
     mutation_sigma: float,
-) -> tuple[list[Individual], list[dict], dict]:
+    log_ticks_node_ids: set[int] | None = None,
+    track_only_extremes: bool = True,
+) -> tuple[list[Individual], list[dict], dict, dict[int, World]]:
+    """
+    If track_only_extremes=True, only propagate the leftmost (always child 0)
+    and rightmost (always child 1) lineages. All middle branches are discarded.
+    """
     next_population: list[Individual] = []
     family_rows: list[dict] = []
+    logged_worlds: dict[int, World] = {}
 
-    for individual in sorted(population, key=lambda member: member.node_id):
+    # Determine which node_ids to evaluate this generation
+    if track_only_extremes:
+        if generation == 0:
+            # Generation 0: only root exists, evaluate it
+            target_node_ids = {0}
+        else:
+            # Leftmost path: always child 0 -> node_id = (1 << gen) - 1
+            # Rightmost path: always child 1 -> node_id = (1 << (gen + 1)) - 2
+            target_node_ids = {
+                _node_id_leftmost(generation),
+                _node_id_rightmost(generation),
+            }
+        # Filter population to only those we're tracking
+        individuals_to_eval = [ind for ind in population if ind.node_id in target_node_ids]
+    else:
+        individuals_to_eval = sorted(population, key=lambda member: member.node_id)
+
+    for individual in individuals_to_eval:
         episode_seed = _derived_seed(
             master_seed, generation, individual.node_id
         )
-        row, children_survived = _run_family(
+        return_world = log_ticks_node_ids is not None and individual.node_id in log_ticks_node_ids
+        row, children_survived, world = _run_family(
             individual,
             condition=condition,
-            favoritism=favoritism,
             generation=generation,
             seed=episode_seed,
             max_ticks=max_ticks,
@@ -374,10 +527,27 @@ def _advance_population(
             child_hunger_growth=child_hunger_growth,
             child_warmth_decay=child_warmth_decay,
             threat_injury_per_tick=threat_injury_per_tick,
+            return_world=return_world,
         )
+        if return_world and world is not None:
+            logged_worlds[individual.node_id] = world
 
         offspring_count = 0
-        for child_index, survived in enumerate(children_survived):
+        # Only create offspring for the extreme paths
+        if track_only_extremes:
+            if generation == 0:
+                # Root produces BOTH children to start the two lines
+                child_indices = [0, 1]
+            else:
+                # Leftmost parent -> only child 0 survives to continue leftmost line
+                # Rightmost parent -> only child 1 survives to continue rightmost line
+                target_child_index = 0 if individual.node_id == _node_id_leftmost(generation) else 1
+                child_indices = [target_child_index]
+        else:
+            child_indices = [0, 1]
+
+        for child_index in child_indices:
+            survived = children_survived[child_index]
             if not survived:
                 continue
             child_node_id = individual.node_id * 2 + child_index + 1
@@ -403,7 +573,7 @@ def _advance_population(
     summary = {
         "row_type": "generation",
         "condition": condition,
-        "favoritism": favoritism,
+        "favoritism": family_rows[0]["favoritism"] if family_rows else 0.0,
         "generation": generation,
         "population_before": len(population),
         "population_after": len(next_population),
@@ -427,32 +597,24 @@ def _advance_population(
         "c0_feed_actions": feed0,
         "c1_feed_actions": feed1,
     }
-    return next_population, family_rows, summary
+    return next_population, family_rows, summary, logged_worlds
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare no-bias and favoritism in a branching maternal-behavior lineage."
+            "Run a single branching maternal-behavior lineage. "
+            "Favoritism is controlled by World class default (core/world.py)."
         )
     )
     parser.add_argument("--generations", type=int, default=DEFAULT_GENERATIONS)
     parser.add_argument(
-        "--favoritism",
-        type=float,
-        default=0.4,
-        help=(
-            "C0 preference in [-0.95, 0.95]; +0.4 gives 70:30 expected "
-            "selection when needs are equal. Urgent needs override it."
-        ),
-    )
-    parser.add_argument(
         "--max-population",
         type=int,
         default=DEFAULT_MAX_POPULATION,
-        help="Safety ceiling per condition; stop and save rather than cull survivors.",
+        help="Safety ceiling; stop and save rather than cull survivors.",
     )
-    parser.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS)
+    parser.add_argument("--ticks", type=int, default=DEFAULT_MAX_TICKS, help="Max ticks per episode (default 1000)")
     parser.add_argument("--mutation-sigma", type=float, default=DEFAULT_MUTATION_SIGMA)
     parser.add_argument(
         "--child-hunger-growth",
@@ -485,18 +647,60 @@ def main() -> None:
     parser.add_argument("--food-spawn-interval", type=int, default=20)
     parser.add_argument("--food-spawn-n", type=int, default=1)
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument(
+        "--log",
+        action="store_true",
+        help="Write per-tick history to <output_dir>/tick_log_<PATH>_gen<G>.csv "
+        "compatible with plot_logged_run.py",
+    )
+    parser.add_argument(
+        "--tick-log-paths",
+        nargs="+",
+        choices=["leftmost", "rightmost", "both"],
+        default=["leftmost", "rightmost"],
+        help="Which lineage path(s) to log per-tick data for (default: leftmost rightmost). "
+        "Leftmost = always child 0 (C0); rightmost = always child 1 (C1).",
+    )
+    parser.add_argument(
+        "--tick-log-generations",
+        type=str,
+        default="0",
+        help="Which generations to log: 'all', 'last', or comma-separated list (e.g. '0,4,9'). Default: 0",
+    )
+    parser.add_argument(
+        "--tick-log-categories",
+        nargs="+",
+        choices=ALL_TICK_LOG_CATEGORIES,
+        default=DEFAULT_TICK_LOG_CATEGORIES,
+        help="Data categories to include in tick logs. "
+        f"Default: {', '.join(DEFAULT_TICK_LOG_CATEGORIES)}",
+    )
+    parser.add_argument(
+        "--tick-log-include-weights",
+        action="store_true",
+        help="Include weight trajectories (u_fixed/u_plastic, w_fixed/w_plastic) in tick logs. "
+        "Equivalent to adding 'weights_u weights_w' to --tick-log-categories.",
+    )
+    parser.add_argument(
+        "--full-branching",
+        action="store_true",
+        help="Track all surviving offspring (full branching). Default: only leftmost/rightmost extremes.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing output directory without prompting.",
+    )
     args = parser.parse_args()
 
     if args.generations < 1:
         parser.error("--generations must be at least 1")
     if args.max_population < 1:
         parser.error("--max-population must be at least 1")
-    if args.max_ticks < 1:
-        parser.error("--max-ticks must be at least 1")
+    if args.ticks < 1:
+        parser.error("--ticks must be at least 1")
     if not 0.0 <= args.mutation_sigma:
         parser.error("--mutation-sigma must be >= 0")
-    if not -0.95 <= args.favoritism <= 0.95:
-        parser.error("--favoritism must be in [-0.95, 0.95]")
     if args.grid_w < 2 or args.grid_h < 2:
         parser.error("--grid-w and --grid-h must be at least 2")
     if args.threats < 0 or args.food_start < 0 or args.food_spawn_n < 0:
@@ -517,27 +721,46 @@ def main() -> None:
     os.makedirs(output_dir, exist_ok=True)
     csv_path = os.path.join(output_dir, "lineage_population.csv")
     config_path = os.path.join(output_dir, "run_config.json")
-    if os.path.exists(csv_path) or os.path.exists(config_path):
+    if not args.force and (os.path.exists(csv_path) or os.path.exists(config_path)):
         parser.error(
             f"output already exists in {output_dir}; choose a new --output-dir "
-            "to avoid overwriting a previous run"
+            "or use --force to overwrite"
         )
+    # Remove existing files if force
+    if args.force:
+        for p in (csv_path, config_path):
+            if os.path.exists(p):
+                os.remove(p)
 
     config = vars(args).copy()
-    config["conditions"] = {"no_bias": 0.0, "favoritism": args.favoritism}
-    config["population_limit_scope"] = "per condition"
+    config["condition"] = "favoritism"
+    config["population_limit_scope"] = "single"
     with open(config_path, "x", encoding="utf-8") as config_file:
         json.dump(config, config_file, indent=2)
         config_file.write("\n")
 
-    populations = {
-        "no_bias": [Individual(0, baseline_zero_motivation_genome())],
-        "favoritism": [Individual(0, baseline_zero_motivation_genome())],
-    }
-    favoritism_by_condition = {
-        "no_bias": 0.0,
-        "favoritism": args.favoritism,
-    }
+    # Parse tick-log generations
+    if args.tick_log_generations == "all":
+        log_generations = set(range(args.generations))
+    elif args.tick_log_generations == "last":
+        log_generations = {args.generations - 1} if args.generations > 0 else set()
+    else:
+        try:
+            log_generations = {int(g.strip()) for g in args.tick_log_generations.split(",")}
+        except ValueError:
+            parser.error("--tick-log-generations must be 'all', 'last', or comma-separated integers")
+
+    # Parse tick-log paths
+    log_paths = args.tick_log_paths
+    if "both" in log_paths:
+        log_paths = ["leftmost", "rightmost"]
+
+    # Combine categories
+    categories = set(args.tick_log_categories)
+    if args.tick_log_include_weights:
+        categories.update(["weights_u", "weights_w"])
+
+    population = [Individual(0, baseline_zero_motivation_genome())]
     safety_stop = False
 
     with open(csv_path, "x", newline="", encoding="utf-8") as output_file:
@@ -548,55 +771,68 @@ def main() -> None:
 
         for generation in range(args.generations):
             rows_to_write: list[dict] = []
-            next_populations: dict[str, list[Individual]] = {}
 
-            for condition, favoritism in favoritism_by_condition.items():
-                next_population, family_rows, summary = _advance_population(
-                    populations[condition],
-                    condition=condition,
-                    favoritism=favoritism,
-                    generation=generation,
-                    master_seed=args.seed,
-                    max_ticks=args.max_ticks,
-                    grid_w=args.grid_w,
-                    grid_h=args.grid_h,
-                    num_threats=args.threats,
-                    food_start=args.food_start,
-                    food_spawn_interval=args.food_spawn_interval,
-                    food_spawn_n=args.food_spawn_n,
-                    child_hunger_growth=args.child_hunger_growth,
-                    child_warmth_decay=args.child_warmth_decay,
-                    threat_injury_per_tick=args.threat_injury_per_tick,
-                    mutation_sigma=args.mutation_sigma,
-                )
-                overflow = len(next_population) > args.max_population
-                summary["safety_limit_hit"] = int(overflow)
-                rows_to_write.extend(family_rows)
-                rows_to_write.append(summary)
-                next_populations[condition] = next_population
-                print(
-                    f"Generation {generation + 1}/{args.generations} "
-                    f"{condition}: {len(populations[condition])} mothers, "
-                    f"{len(next_population)} surviving offspring"
-                )
-                safety_stop = safety_stop or overflow
+            # Determine which node_ids to log for this generation
+            log_node_ids = set()
+            if args.log and generation in log_generations:
+                for path in log_paths:
+                    if path == "leftmost":
+                        log_node_ids.add(_node_id_leftmost(generation))
+                    elif path == "rightmost":
+                        log_node_ids.add(_node_id_rightmost(generation))
+
+            next_population, family_rows, summary, logged_worlds = _advance_population(
+                population,
+                condition="favoritism",
+                generation=generation,
+                master_seed=args.seed,
+                max_ticks=args.ticks,
+                grid_w=args.grid_w,
+                grid_h=args.grid_h,
+                num_threats=args.threats,
+                food_start=args.food_start,
+                food_spawn_interval=args.food_spawn_interval,
+                food_spawn_n=args.food_spawn_n,
+                child_hunger_growth=args.child_hunger_growth,
+                child_warmth_decay=args.child_warmth_decay,
+                threat_injury_per_tick=args.threat_injury_per_tick,
+                mutation_sigma=args.mutation_sigma,
+                log_ticks_node_ids=log_node_ids,
+                track_only_extremes=not args.full_branching,
+            )
+            overflow = len(next_population) > args.max_population
+            summary["safety_limit_hit"] = int(overflow)
+            rows_to_write.extend(family_rows)
+            rows_to_write.append(summary)
+            print(
+                f"Generation {generation + 1}/{args.generations}: "
+                f"{len(population)} mothers, {len(next_population)} surviving offspring"
+            )
+            safety_stop = safety_stop or overflow
 
             writer.writerows(rows_to_write)
             output_file.flush()
             os.fsync(output_file.fileno())
 
+            if args.log and logged_worlds:
+                for node_id, world in logged_worlds.items():
+                    path_label = "leftmost" if node_id == _node_id_leftmost(generation) else "rightmost"
+                    tick_log_path = os.path.join(output_dir, f"tick_log_{path_label}_gen{generation}.csv")
+                    _write_tick_log(world, tick_log_path, categories)
+                    print(f"  Wrote per-tick log: {tick_log_path}")
+
             if safety_stop:
                 print(
-                    f"Safety stop after generation {generation + 1}: a condition "
+                    f"Safety stop after generation {generation + 1}: "
                     f"would exceed {args.max_population} mothers in the next "
                     "generation. No survivors were culled; completed data is saved."
                 )
                 break
 
-            populations = next_populations
-            if not any(populations.values()):
+            population = next_population
+            if not population:
                 print(
-                    f"Both populations went extinct after generation {generation + 1}."
+                    f"Population went extinct after generation {generation + 1}."
                 )
                 break
 

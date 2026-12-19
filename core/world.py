@@ -41,7 +41,7 @@ class World:
         food_spawn_n=1,
         use_fixed_weights=False,
         baseline_weights=None,
-        favoritism=0.0,
+        favoritism=0.1,
         preferred_child_id="C0",
         child_hunger_growth=0.5,
         child_warmth_decay=0.5,
